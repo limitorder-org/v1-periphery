@@ -1,0 +1,82 @@
+name: CI
+
+permissions: {}
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  check:
+    name: Foundry project
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+          submodules: recursive
+
+      - name: Install Foundry
+        uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2
+        with:
+          version: v1.8.5 # the core's; pinned, so that a toolchain release never changes a run
+
+      - name: Show Forge version
+        run: forge --version
+
+      # the core submodule is the commit this branch was written against, clean, with the forge-std both expect
+      - name: Pin guard
+        run: script/pin-guard.sh
+
+      # forge fmt's default paths are src, test and script
+      - name: Run Forge fmt
+        run: forge fmt --check
+
+      # the core's book, extension and sentinel by the core's own project, then the router, OloFlashUncross, Broker and
+      # FlipStrategy
+      - name: Shipping builds
+        run: script/build.sh
+
+      # every artifact this repo ships against its compiler settings, its ABI pin in docs/abi/ and the size limits; it
+      # prints the sizes and hashes the README's table records
+      - name: Shipping artifact checks
+        run: python3 script/check-artifacts.py
+
+      - name: Run Forge tests
+        run: forge test -vvv
+
+      # the core's mode: the fixture's registry starts near 2^32, so every token id uses all 32 bits
+      - name: "Run Forge tests on token ids near 2^32 (OLO_HIGH_IDS)"
+        run: OLO_HIGH_IDS=true forge test -vvv
+
+  # The devnet an end-to-end harness runs: every scenario phase on anvil, seeded random operations, then the reference
+  # indexer's replay of the chain's logs against its state. Run here so that a change to the core pin or to the router
+  # that breaks it fails the change that makes it.
+  devnet:
+    name: Devnet
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+          submodules: recursive
+
+      - name: Install Foundry
+        uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2
+        with:
+          version: v1.8.5
+
+      # anvil comes with Foundry; Node (the runner's) is the devnet's fast sender
+      - name: Show versions
+        run: forge --version && node --version
+
+      - name: Shipping builds
+        run: script/build.sh
+
+      - name: Run the devnet
+        run: script/devnet.sh --random 40 --seed 1 --exit
