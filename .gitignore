@@ -1,0 +1,24 @@
+# Compiler files
+cache/
+out/
+cache-hirun/
+out-hirun/
+
+# Broadcast logs of local runs
+/broadcast/*/31337/
+/broadcast/**/dry-run/
+
+# Secrets
+.env
+.env.*
+!.env.example
+node_modules/
+.anvil/
+
+# Other build profiles' and scripts' output; editor settings
+out-*/
+cache-*/
+.vscode/
+
+# What the deploy script, the devnet and the tests write (docs/DEPLOY_OLO.md, section 7)
+/deployments/
