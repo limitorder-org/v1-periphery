@@ -1,0 +1,60 @@
+[profile.default]
+src = "src"
+out = "out"
+libs = ["lib"]
+solc = "0.8.38"
+evm_version = "cancun"   # the core's settings: BSC, Base and Arbitrum all support Cancun opcodes incl. EIP-1153
+via_ir = true
+optimizer = true
+optimizer_runs = 120
+# The core (OloBook, its extension, types and test helpers) is lib/v1-core, a submodule pinned at a commit of
+# limitorder-org/v1-core main at 8ae05c4; its files are imported as olobook/<path>.
+# Only these two: the remappings are recorded in the router's metadata (so in its bytecode), and auto-detected ones
+# would vary with which nested submodules a checkout has.
+auto_detect_remappings = false
+remappings = ["forge-std/=lib/forge-std/src/", "olobook/=lib/v1-core/"]
+# what the tests and scripts read and write: the router's shipping artifacts and its sources (script/olo/Artifacts.sol
+# checks the one against the other; test/asm/RouterLedgerTwin.t.sol holds its copy of the router's ledger blocks to
+# the router's text, so it reads test/asm too), the core's shipping artifacts and sources (the same check:
+# the book's against src/, the sentinel's against sentinel/ and the two src/ interfaces it imports), the default
+# build's, and deployments/ (the deployments JSON, the devnet's work files, MARKETS_FILE inputs)
+fs_permissions = [
+    { access = "read", path = "./out-hirun" },
+    { access = "read", path = "./out" },
+    { access = "read", path = "./out-broker" },
+    { access = "read", path = "./src" },
+    { access = "read", path = "./test/asm" },
+    { access = "read", path = "./lib/v1-core/out-hirun" },
+    { access = "read", path = "./lib/v1-core/out-sentinel" },
+    { access = "read", path = "./lib/v1-core/src" },
+    { access = "read", path = "./lib/v1-core/sentinel" },
+    { access = "read-write", path = "./deployments" },
+]
+
+# The router ships at 20,000 optimizer runs. Build with `script/build.sh` before tests or deploys: it runs the
+# core's own shipping builds in lib/v1-core (`FOUNDRY_PROFILE=hirun forge build src` there, so the book and
+# its extension are the core's bytecode, byte for byte, and `FOUNDRY_PROFILE=sentinel forge build sentinel`, the
+# sentinel into out-sentinel/) and this profile's builds of the router and of OloFlashUncross here, each its own
+# compilation. Build src only: via-IR's output depends on every file compiled with it, so a build that takes in test/
+# or script/ could give the router other bytecode whenever a test changes. The tests (test/OloBase.sol,
+# test/RouterBase.sol) and the scripts deploy the book and extension from lib/v1-core/out-hirun/, the sentinel
+# from lib/v1-core/out-sentinel/ and the router from out-hirun/ with vm.deployCode, each only if it exists and
+# no source it was compiled from has changed since its build (script/olo/Artifacts.sol).
+[profile.hirun]
+optimizer_runs = 20000
+out = "out-hirun"
+cache_path = "cache-hirun"
+# Broker and hosting ship from the broker profile at 120 runs, never at the router's 20,000.
+skip = ["src/broker/**", "src/hosting/**"]
+
+# Broker/Flip ship apart from the router and from tests: a fixed 120-run source-only graph.
+[profile.broker]
+optimizer_runs = 120
+out = "out-broker"
+cache_path = "cache-broker"
+
+[fuzz]
+runs = 512
+
+[lint]
+lint_on_build = false
