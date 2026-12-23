@@ -40,6 +40,7 @@ struct Config {
     address sentinelGuardian; // 0: none
     bool sentinelDelayGiven; // SENTINEL_DELAY given
     uint256 sentinelDelay; // seconds
+    uint256 sentinelEoa; // SENTINEL_EOA: the chain where the admin (the deployer) and the guardian need no code (0: none)
     MarketSpec[] markets;
     string artifacts;
     string out; // "": no file

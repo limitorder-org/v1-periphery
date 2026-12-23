@@ -76,9 +76,10 @@ allowed to be accessed`).
 | `DEPLOYER` | the key's address | the deployer's address in place of the key: a dry run (no `--broadcast`, which is refused without a key) records its transactions as this account's, for its wallet to sign (section 3, "Deploy from a wallet"), and writes its JSON as the candidate `<record>.pending.json`. With the key, it must be the key's address |
 | `FEE_RECIPIENT` | the deployer | receives `collectFees`, and the router's sweeps (`sweepToFees`, anyone's) |
 | `NEW_OWNER` | none | proposed as the book's owner (two-step: it must accept); skipped where it is the owner or the pending owner already. Not with `SENTINEL_ADMIN`: a direct owner, whose calls take effect at once |
-| `SENTINEL_ADMIN` | none | hands the book to a new `OloSentinel` as the run's last step (section 3): from then on every owner call is an op of the sentinel's, scheduled a delay ahead (section 5). This is its admin, a multisig (the sentinel's ops reach the book and itself only). A rerun finds the sentinel (the book's owner, or its proposed owner: it accepts) and stops before any transaction unless its admin, guardian and delay are these three. On any chain but a local one (31337) it must have code there: an account without code, a hardware wallet's included, is not supported by the script |
-| `SENTINEL_GUARDIAN` | required with `SENTINEL_ADMIN` | the sentinel's guardian: another multisig, of other signers, which cancels any op but a guardian change; the zero address for none (given, not left out). Not `SENTINEL_ADMIN`; with code on any chain but a local one, as the admin |
+| `SENTINEL_ADMIN` | none | hands the book to a new `OloSentinel` as the run's last step (section 3): from then on every owner call is an op of the sentinel's, scheduled a delay ahead (section 5). This is its admin, a multisig (the sentinel's ops reach the book and itself only). A rerun finds the sentinel (the book's owner, or its proposed owner: it accepts) and stops before any transaction unless its admin, guardian and delay are these three. On any chain but a local one (31337) it must have code there; an account without code, a hardware wallet's included, only with `SENTINEL_EOA`, and only the deployer's own |
+| `SENTINEL_GUARDIAN` | required with `SENTINEL_ADMIN` | the sentinel's guardian: another multisig, of other signers, which cancels any op but a guardian change; the zero address for none (given, not left out). Not `SENTINEL_ADMIN`; with code on any chain but a local one, unless `SENTINEL_EOA` |
 | `SENTINEL_DELAY` | required with `SENTINEL_ADMIN` | the sentinel's delay in seconds, 86,400 .. 2,592,000 (1 to 30 days); no default |
+| `SENTINEL_EOA` | none | the id of the chain the run is on: the sentinel's admin may then be an account without code, the deployer's own alone (it signs the run, so its key exists; any other is refused still), and so may its guardian, any account: check its address, which nothing on chain can. For a book that starts on keys, before its multisigs (section 5 moves it to them); an id of another chain does not pass. A later run by another account (a listing, say) leaves the sentinel's variables out: with them it is refused, its deployer not being the admin |
 | `ALLOW_LOOKALIKE` | `false` | `true`: list a configured market even when the book has a market of its pair, spacing and minQuote at another fee (a look-alike, section 4); otherwise the run stops before any transaction |
 | `ROUTER` | `0` | `1`: deploy the router from `out-hirun/OloRouter.sol/OloRouter.json` with `(book, WETH)` |
 | `UNCROSS` | `0` | refused at `1` (`UNCROSS_RETIRED`): OloFlashUncross is retired, an uncross being the book's multicall ([OLO_UNCROSS.md](OLO_UNCROSS.md)). A record that names an OloFlashUncross keeps it as recorded (`promote()` checks it still has its recorded code) |
@@ -172,7 +173,8 @@ The run itself is refused, before its markets are checked and before anything is
 | `SENTINEL_ADMIN` without `SENTINEL_GUARDIAN`, then without `SENTINEL_DELAY` | `SENTINEL_GUARDIAN is required with SENTINEL_ADMIN (the zero address: no guardian)` (or `SENTINEL_DELAY is required with SENTINEL_ADMIN (seconds, 1 to 30 days)`) |
 | a delay outside 1 to 30 days (the sentinel's BadDelay) | `SENTINEL_DELAY is 1 to 30 days` |
 | the guardian the admin | `SENTINEL_GUARDIAN is SENTINEL_ADMIN: the guardian cancels the admin's ops, so it is another multisig` |
-| on any chain but a local one (31337): the admin, then a guardian other than none, without code there (a mistyped address, a multisig of another chain, a key or a hardware wallet; no variable overrides it) | `SENTINEL_ADMIN has no code on chain 56: the admin is a multisig on this chain; an account without code is not supported (docs/DEPLOY_OLO.md)` (or `SENTINEL_GUARDIAN has no code on chain 56: the guardian is a multisig on this chain, or the zero address for none; ...`) |
+| on any chain but a local one (31337): the admin, then a guardian other than none, without code there (a mistyped address, a multisig of another chain, a key or a hardware wallet), without `SENTINEL_EOA` naming the chain | `SENTINEL_ADMIN has no code on chain 56: the admin is a multisig on this chain; the deployer's own account only with SENTINEL_EOA=56 (docs/DEPLOY_OLO.md)` (or `SENTINEL_GUARDIAN has no code on chain 56: the guardian is a multisig on this chain, or the zero address for none; ...`) |
+| with `SENTINEL_EOA` naming the chain: an admin without code that is not the deployer | `SENTINEL_ADMIN has no code on chain 56 and is not the deployer: with SENTINEL_EOA an admin without code is the deployer's own account (docs/DEPLOY_OLO.md)` |
 | with `BOOK`, a `GLOBAL_FEE_FLOOR` more than 10,000 ppm from the book's floor | `GLOBAL_FEE_FLOOR is more than 10,000 ppm from BOOK's floor, the most one call moves it (setGlobalFeeFloor reverts FeeStepTooLarge)` |
 
 ## 3. Deploy
@@ -451,6 +453,22 @@ positions first (OLO_INDEXING 6). Batch slots and accounts are each owner's own 
    KEY=$(cast call $SENTINEL "keyOf(bytes)(bytes32)" $OP --rpc-url $RPC_URL)
    cast call $SENTINEL "pending(bytes32)(bytes32,uint64)" $KEY --rpc-url $RPC_URL   # its hash and eta
    cast send $SENTINEL "execute(bytes[])" "[$OP]" --rpc-url $RPC_URL …      # from the eta, within 7 days of it
+   ```
+
+   A sentinel whose admin and guardian are keys (`SENTINEL_EOA`) protects less: the admin's key alone schedules and
+   executes, the guardian cannot cancel its own replacement, and a lost admin key leaves the book's settings as they
+   are for good. Two different people or devices hold the two keys, and the guardian's account holds gas on each chain.
+   It moves to multisigs with the same sentinel and book, by its own ops: the admin schedules both changes, executes
+   them after the delay, and the new admin accepts. `setGuardian` takes effect as it runs, with no accept, so check
+   that the multisig has code on this chain, and its owners and threshold, before scheduling it; until `acceptAdmin`
+   the old admin stays.
+
+   ```shell
+   G=$(cast calldata "setGuardian(address)" $GUARDIAN_MULTISIG)
+   A=$(cast calldata "transferAdmin(address)" $ADMIN_MULTISIG)
+   cast send $SENTINEL "schedule(bytes[])" "[$G,$A]" --rpc-url $RPC_URL …   # the admin's key
+   cast send $SENTINEL "execute(bytes[])" "[$G,$A]" --rpc-url $RPC_URL …    # from the eta, within 7 days of it
+   cast send $SENTINEL "acceptAdmin()" --rpc-url $RPC_URL …                 # the new admin, through its multisig
    ```
 
 3. Maker shares and fee floors, the owner's calls (on a book its sentinel owns, its ops; the script sets only the

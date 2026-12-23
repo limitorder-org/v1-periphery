@@ -2442,22 +2442,22 @@ contract DeployOloTest is Test {
     }
 
     /// On any chain but a local one (31337) SENTINEL_ADMIN, and a guardian other than none, must have code there,
-    /// checked before anything is sent (a key, a hardware wallet's included, is not supported by the script: the
-    /// handover cannot be undone, and a mistyped address or a multisig of another chain has none). Here on BSC (56).
+    /// checked before anything is sent (a mistyped address or a multisig of another chain has none, and a wrong admin
+    /// could not be undone), unless SENTINEL_EOA names the chain (the next test). Here on BSC (56).
     function test_sentinel_addresses_need_code_off_the_local_chain() public withArtifacts {
         Config memory cfg = _withSentinel(_cfg(""));
         cfg.markets = new MarketSpec[](0);
         vm.chainId(56);
         vm.expectRevert(
             bytes(
-                "SENTINEL_ADMIN has no code on chain 56: the admin is a multisig on this chain; an account without code is not supported (docs/DEPLOY_OLO.md)"
+                "SENTINEL_ADMIN has no code on chain 56: the admin is a multisig on this chain; the deployer's own account only with SENTINEL_EOA=56 (docs/DEPLOY_OLO.md)"
             )
         );
         script.deploy(cfg);
         vm.etch(SAFE, hex"00");
         vm.expectRevert(
             bytes(
-                "SENTINEL_GUARDIAN has no code on chain 56: the guardian is a multisig on this chain, or the zero address for none; an account without code is not supported (docs/DEPLOY_OLO.md)"
+                "SENTINEL_GUARDIAN has no code on chain 56: the guardian is a multisig on this chain, or the zero address for none; an account without code only with SENTINEL_EOA=56 (docs/DEPLOY_OLO.md)"
             )
         );
         script.deploy(cfg);
@@ -2473,7 +2473,7 @@ contract DeployOloTest is Test {
         vm.etch(SAFE, "");
         vm.expectRevert(
             bytes(
-                "SENTINEL_ADMIN has no code on chain 56: the admin is a multisig on this chain; an account without code is not supported (docs/DEPLOY_OLO.md)"
+                "SENTINEL_ADMIN has no code on chain 56: the admin is a multisig on this chain; the deployer's own account only with SENTINEL_EOA=56 (docs/DEPLOY_OLO.md)"
             )
         );
         script.deploy(cfg);
@@ -2481,6 +2481,86 @@ contract DeployOloTest is Test {
         vm.chainId(31337);
         cfg = _withSentinel(_cfg(""));
         script.deploy(cfg); // a local chain: no code needed
+    }
+
+    /// SENTINEL_EOA naming the chain takes an admin without code when it is the deployer (the key that signs the run),
+    /// and a guardian without code. Another admin without code is refused still, and so are both when SENTINEL_EOA names
+    /// another chain. The sentinel is then handed over to a multisig by its own ops, the sentinel and the book as they
+    /// are: one schedule of the guardian's and the admin's change, its execute a delay later, the new admin's accept.
+    function test_sentinel_eoa_takes_the_deployer_and_a_key_guardian() public withArtifacts {
+        Config memory cfg = _withSentinel(_cfg(""));
+        cfg.markets = new MarketSpec[](0);
+        address deployer = vm.addr(PK);
+        vm.chainId(56);
+        // the deployer too needs SENTINEL_EOA, and it names this chain
+        cfg.sentinelAdmin = deployer;
+        for (uint256 i; i < 2; ++i) {
+            cfg.sentinelEoa = i == 0 ? 0 : 1;
+            vm.expectRevert(
+                bytes(
+                    "SENTINEL_ADMIN has no code on chain 56: the admin is a multisig on this chain; the deployer's own account only with SENTINEL_EOA=56 (docs/DEPLOY_OLO.md)"
+                )
+            );
+            script.deploy(cfg);
+        }
+        // another account without code is no admin, SENTINEL_EOA or not
+        cfg.sentinelEoa = 56;
+        cfg.sentinelAdmin = SAFE;
+        vm.expectRevert(
+            bytes(
+                "SENTINEL_ADMIN has no code on chain 56 and is not the deployer: with SENTINEL_EOA an admin without code is the deployer's own account (docs/DEPLOY_OLO.md)"
+            )
+        );
+        script.deploy(cfg);
+        // the terms every sentinel has hold with it: the guardian is another account
+        cfg.sentinelAdmin = deployer;
+        cfg.sentinelGuardian = deployer;
+        vm.expectRevert(
+            bytes(
+                "SENTINEL_GUARDIAN is SENTINEL_ADMIN: the guardian cancels the admin's ops, so it is another multisig"
+            )
+        );
+        script.deploy(cfg);
+        cfg.sentinelGuardian = GUARD;
+        cfg.sentinelDelay = 1 days;
+        Deployed memory d = script.deploy(cfg);
+        IOloSentinel s = IOloSentinel(d.sentinel);
+        assertEq(IOloBook(d.book).owner(), d.sentinel);
+        assertEq(s.admin(), deployer);
+        assertEq(s.guardian(), GUARD);
+        assertEq(s.delay(), 1 days);
+        // a keyless dry run (DEPLOYER, a wallet signs): the deployer is the admin too
+        cfg.pk = 0;
+        cfg.deployer = deployer;
+        assertEq(IOloSentinel(script.deploy(cfg).sentinel).admin(), deployer);
+        cfg.pk = PK;
+        // a multisig admin beside a guardian without code, which another chain's id does not take
+        vm.etch(SAFE, hex"00");
+        cfg.sentinelAdmin = SAFE;
+        cfg.sentinelEoa = 1;
+        vm.expectRevert(
+            bytes(
+                "SENTINEL_GUARDIAN has no code on chain 56: the guardian is a multisig on this chain, or the zero address for none; an account without code only with SENTINEL_EOA=56 (docs/DEPLOY_OLO.md)"
+            )
+        );
+        script.deploy(cfg);
+        cfg.sentinelEoa = 56;
+        assertEq(IOloSentinel(script.deploy(cfg).sentinel).guardian(), GUARD);
+        // to multisigs, by the sentinel's own ops
+        address guardSafe = address(0x6A2D5AFE);
+        bytes[] memory ops = new bytes[](2);
+        ops[0] = abi.encodeCall(IOloSentinel.setGuardian, (guardSafe));
+        ops[1] = abi.encodeCall(IOloSentinel.transferAdmin, (SAFE));
+        vm.prank(deployer);
+        uint256 eta = s.schedule(ops);
+        vm.warp(eta);
+        vm.prank(deployer);
+        s.execute(ops);
+        vm.prank(SAFE);
+        s.acceptAdmin();
+        assertEq(s.admin(), SAFE);
+        assertEq(s.guardian(), guardSafe);
+        assertEq(IOloBook(d.book).owner(), d.sentinel, "the same sentinel");
     }
 
     /// The sentinel's artifact is checked like the book's (Artifacts.requireSentinel): missing, or stale against any
@@ -2604,6 +2684,14 @@ contract DeployOloTest is Test {
         assertEq(IOloSentinel(h.sentinel).guardian(), address(0), "no guardian");
         assertEq(IOloSentinel(h.sentinel).delay(), 1 days);
         assertEq(vm.parseJsonAddress(vm.readFile(out), ".sentinel"), h.sentinel);
+        // SENTINEL_EOA: the deployer as the admin, off the local chain
+        vm.setEnv("SENTINEL_ADMIN", vm.toString(vm.addr(PK)));
+        vm.setEnv("SENTINEL_EOA", "56");
+        vm.chainId(56);
+        h = script.run();
+        assertEq(IOloSentinel(h.sentinel).admin(), vm.addr(PK), "SENTINEL_EOA");
+        vm.chainId(31337);
+        vm.setEnv("SENTINEL_EOA", "0");
         vm.setEnv("SENTINEL_ADMIN", vm.toString(address(0)));
         vm.expectRevert(bytes("SENTINEL_GUARDIAN is set, SENTINEL_ADMIN is not"));
         script.run();
@@ -2656,6 +2744,7 @@ contract DeployOloTest is Test {
         vm.setEnv("SENTINEL_ADMIN", vm.toString(address(0)));
         vm.setEnv("SENTINEL_GUARDIAN", "");
         vm.setEnv("SENTINEL_DELAY", "");
+        vm.setEnv("SENTINEL_EOA", "0");
         vm.setEnv("PUBLIC_RPC_URL", "");
         vm.setEnv("MARKETS_FILE", "");
         vm.setEnv("MARKETS", "");

@@ -76,6 +76,7 @@ abstract contract DeployConfig is Script {
             cfg.sentinelDelayGiven = true;
             cfg.sentinelDelay = vm.parseUint(delay);
         }
+        cfg.sentinelEoa = vm.envOr("SENTINEL_EOA", uint256(0));
         cfg.rpcUrl = vm.envOr("PUBLIC_RPC_URL", string(""));
         string memory file = vm.envOr("MARKETS_FILE", string(""));
         MarketSpec[] memory fromFile =
@@ -219,7 +220,9 @@ abstract contract DeployConfig is Script {
     /// are required (no protection set by omission) and the delay is the sentinel's (1 to 30 days); the guardian is
     /// not the admin (it cancels the admin's ops). On any chain but a local one the admin, and a guardian, must have
     /// code: a mistyped address, or a multisig that exists only on another chain, would take the book's owner calls
-    /// for good, and an account without code (a key, a hardware wallet) is not what this script hands the book to.
+    /// for good. SENTINEL_EOA naming the chain takes accounts without code (a key, a hardware wallet): the admin only
+    /// when it is the deployer, whose signature on the run shows that its key exists, and any guardian, which the admin
+    /// can replace.
     function _checkSentinel(Config memory cfg) internal view {
         if (cfg.sentinelAdmin == address(0)) {
             require(!cfg.sentinelGuardianGiven, "SENTINEL_GUARDIAN is set, SENTINEL_ADMIN is not");
@@ -241,20 +244,36 @@ abstract contract DeployConfig is Script {
             "SENTINEL_GUARDIAN is SENTINEL_ADMIN: the guardian cancels the admin's ops, so it is another multisig"
         );
         if (block.chainid == LOCAL_CHAIN) return;
+        string memory chain = vm.toString(block.chainid);
+        bool eoa = cfg.sentinelEoa == block.chainid;
+        if (cfg.sentinelAdmin.code.length == 0) {
+            require(
+                eoa,
+                string.concat(
+                    "SENTINEL_ADMIN has no code on chain ",
+                    chain,
+                    ": the admin is a multisig on this chain; the deployer's own account only with SENTINEL_EOA=",
+                    chain,
+                    " (docs/DEPLOY_OLO.md)"
+                )
+            );
+            require(
+                cfg.sentinelAdmin == _deployerOf(cfg),
+                string.concat(
+                    "SENTINEL_ADMIN has no code on chain ",
+                    chain,
+                    " and is not the deployer: with SENTINEL_EOA an admin without code is the deployer's own account (docs/DEPLOY_OLO.md)"
+                )
+            );
+        }
         require(
-            cfg.sentinelAdmin.code.length != 0,
-            string.concat(
-                "SENTINEL_ADMIN has no code on chain ",
-                vm.toString(block.chainid),
-                ": the admin is a multisig on this chain; an account without code is not supported (docs/DEPLOY_OLO.md)"
-            )
-        );
-        require(
-            cfg.sentinelGuardian == address(0) || cfg.sentinelGuardian.code.length != 0,
+            eoa || cfg.sentinelGuardian == address(0) || cfg.sentinelGuardian.code.length != 0,
             string.concat(
                 "SENTINEL_GUARDIAN has no code on chain ",
-                vm.toString(block.chainid),
-                ": the guardian is a multisig on this chain, or the zero address for none; an account without code is not supported (docs/DEPLOY_OLO.md)"
+                chain,
+                ": the guardian is a multisig on this chain, or the zero address for none; an account without code only with SENTINEL_EOA=",
+                chain,
+                " (docs/DEPLOY_OLO.md)"
             )
         );
     }
